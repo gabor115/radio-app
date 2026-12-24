@@ -6,8 +6,9 @@
 //   links: stream links, best first. They must start with https://
 //          If the first one fails, the page tries the next one.
 //   programme: optional. Where to read what is on air now.
-//          kind: "klubradio", or "mediaklikk" for the public radio stations
-//          url:  the schedule; the page fills in {date}
+//          kind: "klubradio", "mediaklikk" for the public radio stations, or
+//                "azuracast" for stations that run on AzuraCast
+//          url:  the schedule or now-playing feed; the page fills in {date}
 
 const STATIONS = [
   {
@@ -34,6 +35,18 @@ const STATIONS = [
     programme: {
       kind: "mediaklikk",
       url: "https://mediaklikk.hu/iface/broadcast/{date}/broadcast_12.xml",
+    },
+  },
+  {
+    name: "Klasszik Rádió",
+    color: "#1b6840",
+    links: [
+      "https://radio.musorok.org/listen/klasszik/radio.mp3",
+      "https://www.klasszikradio.hu/klasszik.mp3",
+    ],
+    programme: {
+      kind: "azuracast",
+      url: "https://radio.musorok.org/api/nowplaying/klasszik",
     },
   },
 ];

@@ -30,7 +30,7 @@ button div{flex:1}
 button p{margin:8px 0 0;font-size:21px;line-height:1.3;overflow-wrap:anywhere;
   display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
 button p:empty{display:none}
-button span{display:block;font-size:clamp(26px,8.2vw,44px);font-weight:700;line-height:1.1;overflow-wrap:anywhere}
+button span{display:block;font-size:clamp(24px,7vw,44px);font-weight:700;line-height:1.1;overflow-wrap:anywhere}
 i{flex:none;width:84px;height:84px;border-radius:50%;background:#fff;display:grid;place-items:center}
 svg{width:46px;height:46px;fill:var(--c)}
 .stop,[aria-pressed=true] .play{display:none}
@@ -106,9 +106,9 @@ svg{width:46px;height:46px;fill:var(--c)}
 
   // The programme on air, read from the station's own website. If that fails
   // or is out of date, the line stays empty: the radio works without it.
-  const shows = new Map();             // station -> { list: [{ from, to, title }], url, read }
+  const shows = new Map();             // station -> { list: [{ from, to, title, live }], url, read }
   // The time in Hungary, wherever the phone is: "2026-12-24 21:05:00"
-  const budapest = () => new Date().toLocaleString('sv-SE', { timeZone: 'Europe/Budapest' });
+  const budapest = (time = Date.now()) => new Date(time).toLocaleString('sv-SE', { timeZone: 'Europe/Budapest' });
 
   // The news can sit inside a longer programme: the one that began last wins.
   function onAir(s) {
@@ -134,6 +134,15 @@ svg{width:46px;height:46px;fill:var(--c)}
           title: cell.querySelector('h3 strong')?.textContent.replace(/\s+/g, ' ').trim() };
       });
     },
+    // The piece of music on air, not a schedule: good for two minutes only.
+    // The station's own jingles carry its name as the artist and are left out.
+    azuracast(text) {
+      const { is_online, station, now_playing } = JSON.parse(text);
+      const artist = now_playing?.song.artist.trim(), title = now_playing?.song.title.trim();
+      const plain = t => t.normalize('NFD').replace(/[^a-z0-9 ]/gi, '').toLowerCase();
+      if (!is_online || !title || (artist && plain(station.name).startsWith(plain(artist).slice(0, 12)))) return [];
+      return [{ from: budapest(), to: budapest(Date.now() + 2 * 60000), title: artist ? `${artist}: ${title}` : title, live: true }];
+    },
   };
   async function readShows(kind, url) {
     const reply = await fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(10000) });
@@ -144,14 +153,14 @@ svg{width:46px;height:46px;fill:var(--c)}
       if (!s.programme) return;
       const draw = () => {
         const show = onAir(s), line = buttons[i].querySelector('p');
-        const text = show ? `${show.from.slice(11, 16)}–${show.to.slice(11, 16).replace('24:', '00:')} ${show.title}` : '';
+        const text = show?.live ? show.title : show ? `${show.from.slice(11, 16)}–${show.to.slice(11, 16).replace('24:', '00:')} ${show.title}` : '';
         if (line.textContent === text) return;
         line.textContent = text;
         if (s === current) label();
       };
       draw();
       const url = s.programme.url.replace('{date}', budapest().slice(0, 10)), old = shows.get(s);
-      if (old?.url === url && Date.now() - old.read < 30 * 60000) return;
+      if (old?.url === url && Date.now() - old.read < (old.list[0].live ? 25000 : 30 * 60000)) return;
       const list = await readShows(s.programme.kind, url).catch(() => []);
       if (list.length) shows.set(s, { list, url, read: Date.now() });
       draw();
