@@ -20,18 +20,19 @@ body{margin:0;min-height:100dvh;display:flex;flex-direction:column;gap:16px;back
   font:20px/1.4 -apple-system,system-ui,sans-serif;-webkit-text-size-adjust:100%;
   padding:calc(env(safe-area-inset-top) + 16px) calc(env(safe-area-inset-right) + 16px) calc(env(safe-area-inset-bottom) + 16px) calc(env(safe-area-inset-left) + 16px)}
 #status{margin:0;min-height:2.8em;font-size:24px;font-weight:600;display:flex;align-items:center}
-main{flex:1;display:grid;gap:16px;grid-auto-rows:minmax(150px,360px);align-content:start;width:100%;max-width:700px;margin-inline:auto}
-button{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:24px;
+main{flex:1;display:grid;gap:16px;grid-auto-rows:minmax(150px,auto);align-content:stretch;width:100%;max-width:700px;margin-inline:auto}
+button{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:24px;
   border-radius:28px;background:var(--c);color:#fff;cursor:pointer;touch-action:manipulation;
   -webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
 button:active{filter:brightness(.85)}
 button:focus-visible{outline:4px solid var(--ink);outline-offset:3px}
 button div{flex:1}
-button p{margin:10px 0 0;font-size:22px;line-height:1.3;overflow-wrap:anywhere}
+button p{margin:10px 0 0;font-size:22px;line-height:1.3;overflow-wrap:anywhere;
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:5;overflow:hidden}
 button p:empty{display:none}
 button span{display:block;font-size:clamp(32px,10vw,52px);font-weight:700;line-height:1.1;overflow-wrap:anywhere}
-i{flex:none;width:96px;height:96px;border-radius:50%;background:#fff;display:grid;place-items:center}
-svg{width:52px;height:52px;fill:var(--c)}
+i{flex:none;width:84px;height:84px;border-radius:50%;background:#fff;display:grid;place-items:center}
+svg{width:46px;height:46px;fill:var(--c)}
 .stop,[aria-pressed=true] .play{display:none}
 [aria-pressed=true] .stop{display:block}
 .busy i{animation:pulse 1.2s ease-in-out infinite}
@@ -97,7 +98,7 @@ svg{width:52px;height:52px;fill:var(--c)}
   // What the lock screen and the car show.
   function label() {
     if (!current || !('mediaSession' in navigator)) return;
-    const show = shows.get(current)?.title;
+    const show = onAir(current)?.title;
     navigator.mediaSession.metadata = new MediaMetadata({
       title: show || current.name, artist: show ? current.name : 'Rádió',
       artwork: [{ src: 'icon-512.png', sizes: '512x512', type: 'image/png' }] });
@@ -105,37 +106,48 @@ svg{width:52px;height:52px;fill:var(--c)}
 
   // The programme on air, read from the station's own website. If that fails
   // or is out of date, the line stays empty: the radio works without it.
-  const shows = new Map();             // station -> { time, title, from, to, read }
-  const minutes = t => { const [h, m] = t.split(':'); return h * 60 + +m; };
-  function onAir(show) {
-    if (!show.time) return true;
-    const now = minutes(new Date().toLocaleTimeString('en-GB', { timeZone: 'Europe/Budapest', hour: '2-digit', minute: '2-digit' }));
-    return show.from < show.to ? now >= show.from && now < show.to : now >= show.from || now < show.to;
+  const shows = new Map();             // station -> { list: [{ from, to, title }], read }
+  // The time in Hungary, wherever the phone is: "2026-12-24 21:05:00"
+  const budapest = () => new Date().toLocaleString('sv-SE', { timeZone: 'Europe/Budapest' });
+
+  // The news can sit inside a longer programme: the one that began last wins.
+  function onAir(s) {
+    const now = budapest();
+    return shows.get(s)?.list.filter(({ from, to }) => {
+      if (!from) return true;
+      const t = from.length > 5 ? now : now.slice(11, 16);   // full date, or only HH:MM
+      return from < to ? t >= from && t < to : t >= from || t < to;
+    }).sort((a, b) => a.from < b.from ? 1 : -1)[0];
   }
-  async function readShow(s) {
-    const page = await fetch(s.programme.page, { cache: 'no-cache', signal: AbortSignal.timeout(10000) });
-    if (!page.ok) return null;
-    const doc = new DOMParser().parseFromString(await page.text(), 'text/html');
-    const text = doc.querySelector(s.programme.selector)?.textContent.replace(/\s+/g, ' ').trim();
-    if (!text) return null;
+  async function readShows({ page, selector, schedule }) {
+    const url = page || schedule.replace('{date}', budapest().slice(0, 10));
+    const reply = await fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(10000) });
+    if (!reply.ok) return [];
+    const doc = new DOMParser().parseFromString(await reply.text(), page ? 'text/html' : 'text/xml');
+    if (schedule) return [...doc.querySelectorAll('Item')].map(item => {
+      const get = tag => item.querySelector(tag)?.textContent.trim() || '';
+      return { from: get('BeginDate'), to: get('EndDate'), title: (get('DisplayTitle') || get('Title')).replace(/ \d\d:\d\d$/, '') };
+    }).filter(show => show.from && show.to && show.title);
+    const text = doc.querySelector(selector)?.textContent.replace(/\s+/g, ' ').trim();
+    if (!text) return [];
     const m = text.match(/^(\d{1,2}:\d\d) ?[-–] ?(\d{1,2}:\d\d) (.+)$/);
-    return m ? { time: `${m[1]}–${m[2]}`, title: m[3], from: minutes(m[1]), to: minutes(m[2]) } : { time: '', title: text };
+    return [m ? { from: m[1].padStart(5, '0'), to: m[2].padStart(5, '0'), title: m[3] } : { from: '', to: '', title: text }];
   }
   function updateShows() {
     STATIONS.forEach(async (s, i) => {
       if (!s.programme) return;
       const draw = () => {
-        const show = shows.get(s), line = buttons[i].querySelector('p');
-        const text = show ? `${show.time} ${show.title}`.trim() : '';
+        const show = onAir(s), line = buttons[i].querySelector('p');
+        const time = t => t.length > 5 ? t.slice(11, 16) : t;
+        const text = !show ? '' : show.from ? `${time(show.from)}–${time(show.to)} ${show.title}` : show.title;
         if (line.textContent === text) return;
         line.textContent = text;
         if (s === current) label();
       };
-      const old = shows.get(s);
-      if (old && !onAir(old)) { shows.delete(s); draw(); }
-      else if (old && Date.now() - old.read < 5 * 60000) return;
-      const show = await readShow(s).catch(() => null);
-      if (show && onAir(show)) shows.set(s, { ...show, read: Date.now() });
+      draw();
+      if (onAir(s) && Date.now() - shows.get(s).read < 5 * 60000) return;
+      const list = await readShows(s.programme).catch(() => []);
+      if (list.length) shows.set(s, { list, read: Date.now() });
       draw();
     });
   }
