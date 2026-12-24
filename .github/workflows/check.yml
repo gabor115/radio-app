@@ -1,0 +1,42 @@
+name: Weekly check
+
+on:
+  schedule:
+    - cron: '23 8 * * 2'   # Tuesday morning in Hungary
+  workflow_dispatch:
+    inputs:
+      test_alarm:
+        description: Send a test alarm, to see that the email arrives
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - run: node .github/check.mjs
+      - name: Open or close the alarm
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          TEST: ${{ inputs.test_alarm }}
+        run: |
+          title="Radio check: something stopped working"
+          if [ "$TEST" = true ]; then
+            title="Radio check: test alarm"
+            echo "- This is only a test. If you got it by email, the alarm works. You can close it." >> report.md
+          fi
+          open=$(gh issue list --state open --limit 100 --json number,title --jq "map(select(.title == \"$title\"))[0].number // empty")
+          if [ -s report.md ]; then
+            printf '@%s, the weekly check found this:\n\n%s\n' "$OWNER" "$(cat report.md)" > message.md
+            if [ -n "$open" ]; then gh issue comment "$open" --body-file message.md
+            else gh issue create --title "$title" --body-file message.md --assignee "$OWNER"; fi
+          elif [ -n "$open" ]; then
+            gh issue close "$open" --comment "Everything works again."
+          fi
