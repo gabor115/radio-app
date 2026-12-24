@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<title>Rádió</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Rádió">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121212" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-512.png">
+<style>
+:root{color-scheme:light dark;--bg:#fff;--ink:#141414}
+@media(prefers-color-scheme:dark){:root{--bg:#121212;--ink:#f4f4f4}}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;min-height:100dvh;display:flex;flex-direction:column;gap:16px;background:var(--bg);color:var(--ink);
+  font:20px/1.4 -apple-system,system-ui,sans-serif;-webkit-text-size-adjust:100%;
+  padding:calc(env(safe-area-inset-top) + 16px) calc(env(safe-area-inset-right) + 16px) calc(env(safe-area-inset-bottom) + 16px) calc(env(safe-area-inset-left) + 16px)}
+#status{margin:0;min-height:2.8em;font-size:24px;font-weight:600;display:flex;align-items:center}
+main{flex:1;display:grid;gap:16px;grid-auto-rows:minmax(150px,360px);align-content:start;width:100%;max-width:700px;margin-inline:auto}
+button{all:unset;box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:20px;padding:24px;
+  border-radius:28px;background:var(--c);color:#fff;cursor:pointer;touch-action:manipulation;
+  -webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
+button:active{filter:brightness(.85)}
+button:focus-visible{outline:4px solid var(--ink);outline-offset:3px}
+button div{flex:1}
+button p{margin:10px 0 0;font-size:22px;line-height:1.3;overflow-wrap:anywhere}
+button p:empty{display:none}
+button span{display:block;font-size:clamp(32px,10vw,52px);font-weight:700;line-height:1.1;overflow-wrap:anywhere}
+i{flex:none;width:96px;height:96px;border-radius:50%;background:#fff;display:grid;place-items:center}
+svg{width:52px;height:52px;fill:var(--c)}
+.stop,[aria-pressed=true] .play{display:none}
+[aria-pressed=true] .stop{display:block}
+.busy i{animation:pulse 1.2s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.45}}
+@media(prefers-reduced-motion:reduce){.busy i{animation:none}}
+</style>
+</head>
+<body>
+<p id="status" role="status"></p>
+<main></main>
+<audio id="audio" preload="none"></audio>
+<script src="stations.js"></script>
+<script>
+{
+  const TEXT = {
+    idle: () => 'Koppints a rádióra!',
+    busy: n => `${n}: csatlakozás…`,
+    on: n => `Most szól: ${n}`,
+    paused: n => `${n} megállt. Koppints rá újra!`,
+    retry: n => `${n} most nem elérhető. Újra próbálom…`,
+    offline: () => 'Nincs internet. Várok rá…',
+  };
+  const STALL_MS = 12000;              // no sound for this long: reconnect
+  const audio = document.getElementById('audio');
+  const statusEl = document.getElementById('status');
+  let current = null;                  // the chosen station
+  let wanted = false;                  // should it be playing right now?
+  let tries = 0;                       // failed attempts since it last played
+  let link = 0;                        // which of the station's links is in use
+  let played = false;                  // has that link given sound?
+  let timer = 0, lastTime = 0, lastMove = 0;
+
+  const buttons = STATIONS.map(s => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.style.setProperty('--c', s.color);
+    b.innerHTML = '<div><span></span><p></p></div><i aria-hidden="true"><svg class="play" viewBox="0 0 24 24"><path d="M7 3.5v17l14-8.5z"/></svg><svg class="stop" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/></svg></i>';
+    b.querySelector('span').textContent = s.name;
+    b.addEventListener('click', () => current === s && wanted ? stop() : start(s));
+    document.querySelector('main').append(b);
+    return b;
+  });
+
+  function show(state) {
+    statusEl.textContent = TEXT[state](current?.name);
+    buttons.forEach((b, i) => {
+      const mine = STATIONS[i] === current && wanted;
+      b.setAttribute('aria-pressed', mine);
+      b.classList.toggle('busy', mine && state !== 'on');
+    });
+    if ('mediaSession' in navigator) navigator.mediaSession.playbackState = wanted ? 'playing' : current ? 'paused' : 'none';
+  }
+
+  function start(s) {
+    current = s;
+    wanted = true;
+    tries = link = 0;
+    played = false;
+    label();
+    connect();
+  }
+
+  // What the lock screen and the car show.
+  function label() {
+    if (!current || !('mediaSession' in navigator)) return;
+    const show = shows.get(current)?.title;
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: show || current.name, artist: show ? current.name : 'Rádió',
+      artwork: [{ src: 'icon-512.png', sizes: '512x512', type: 'image/png' }] });
+  }
+
+  // The programme on air, read from the station's own website. If that fails
+  // or is out of date, the line stays empty: the radio works without it.
+  const shows = new Map();             // station -> { time, title, from, to, read }
+  const minutes = t => { const [h, m] = t.split(':'); return h * 60 + +m; };
+  function onAir(show) {
+    if (!show.time) return true;
+    const now = minutes(new Date().toLocaleTimeString('en-GB', { timeZone: 'Europe/Budapest', hour: '2-digit', minute: '2-digit' }));
+    return show.from < show.to ? now >= show.from && now < show.to : now >= show.from || now < show.to;
+  }
+  async function readShow(s) {
+    const page = await fetch(s.programme.page, { cache: 'no-cache', signal: AbortSignal.timeout(10000) });
+    if (!page.ok) return null;
+    const doc = new DOMParser().parseFromString(await page.text(), 'text/html');
+    const text = doc.querySelector(s.programme.selector)?.textContent.replace(/\s+/g, ' ').trim();
+    if (!text) return null;
+    const m = text.match(/^(\d{1,2}:\d\d) ?[-–] ?(\d{1,2}:\d\d) (.+)$/);
+    return m ? { time: `${m[1]}–${m[2]}`, title: m[3], from: minutes(m[1]), to: minutes(m[2]) } : { time: '', title: text };
+  }
+  function updateShows() {
+    STATIONS.forEach(async (s, i) => {
+      if (!s.programme) return;
+      const draw = () => {
+        const show = shows.get(s), line = buttons[i].querySelector('p');
+        const text = show ? `${show.time} ${show.title}`.trim() : '';
+        if (line.textContent === text) return;
+        line.textContent = text;
+        if (s === current) label();
+      };
+      const old = shows.get(s);
+      if (old && !onAir(old)) { shows.delete(s); draw(); }
+      else if (old && Date.now() - old.read < 5 * 60000) return;
+      const show = await readShow(s).catch(() => null);
+      if (show && onAir(show)) shows.set(s, { ...show, read: Date.now() });
+      draw();
+    });
+  }
+  setInterval(() => { if (!document.hidden || wanted) updateShows(); }, 30000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) updateShows(); });
+
+  // Always loads the link afresh, so that it plays live and not from an old buffer.
+  function connect() {
+    clearTimeout(timer);
+    timer = 0;
+    show(!navigator.onLine ? 'offline' : tries >= current.links.length ? 'retry' : 'busy');
+    lastTime = 0;
+    lastMove = Date.now();
+    audio.src = current.links[link];
+    audio.play().catch(e => {
+      if (e.name === 'NotAllowedError' && wanted) { wanted = false; show('paused'); }
+    });
+  }
+
+  function reconnect() {
+    if (!wanted || timer) return;
+    tries++;
+    // A link that was working gets another chance before the next one.
+    if (!played) link = (link + 1) % current.links.length;
+    played = false;
+    // Go through the links quickly, then wait longer between rounds.
+    const wait = tries < current.links.length ? 300 : Math.min(2000 * (tries - current.links.length + 1), 15000);
+    show(!navigator.onLine ? 'offline' : tries >= current.links.length ? 'retry' : 'busy');
+    timer = setTimeout(connect, wait);
+  }
+
+  function stop() {
+    wanted = false;
+    clearTimeout(timer);
+    timer = 0;
+    audio.pause();
+    audio.removeAttribute('src');      // stops the download too
+    audio.load();
+    current = null;
+    show('idle');
+  }
+
+  // From the lock screen: keep the station, so that play works there again.
+  function pause() {
+    wanted = false;
+    clearTimeout(timer);
+    timer = 0;
+    audio.pause();
+    show('paused');
+  }
+
+  audio.addEventListener('error', () => { if (audio.getAttribute('src')) reconnect(); });
+  audio.addEventListener('ended', reconnect);
+  audio.addEventListener('waiting', () => { if (wanted && !timer && lastTime) show('busy'); });
+  audio.addEventListener('playing', () => { if (current) { wanted = true; show('on'); } });
+  audio.addEventListener('pause', () => {
+    // A phone call or unplugged headphones, not a lost connection.
+    if (wanted && audio.paused && !audio.ended && !audio.error && !timer) { wanted = false; show('paused'); }
+  });
+  audio.addEventListener('timeupdate', () => {
+    if (audio.currentTime === lastTime) return;
+    lastTime = audio.currentTime;
+    lastMove = Date.now();
+    if (lastTime > 3) { tries = 0; played = true; }
+  });
+  setInterval(() => { if (wanted && !timer && Date.now() - lastMove > STALL_MS) reconnect(); }, 2000);
+  addEventListener('online', () => { if (wanted && audio.readyState < 3) { tries = 0; connect(); } });
+
+  if ('mediaSession' in navigator) {
+    const step = d => () => start(STATIONS[(STATIONS.indexOf(current) + d + STATIONS.length) % STATIONS.length]);
+    const actions = { play: () => current && start(current), pause, stop: pause };
+    if (STATIONS.length > 1) Object.assign(actions, { nexttrack: step(1), previoustrack: step(-1) });
+    for (const [name, fn] of Object.entries(actions)) try { navigator.mediaSession.setActionHandler(name, fn); } catch {}
+  }
+  show('idle');
+  updateShows();
+}
+</script>
+</body>
+</html>
