@@ -49,4 +49,10 @@ const STATIONS = [
       url: "https://radio.musorok.org/api/nowplaying/klasszik",
     },
   },
+  {
+    // No programme: the only schedule found (myonlineradio.hu) is often wrong.
+    name: "InfoRádió",
+    color: "#a34700",
+    links: ["https://stream.infostart.hu/lejatszo/stream"],
+  },
 ];

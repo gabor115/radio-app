@@ -10,7 +10,7 @@ import vm from 'node:vm';
 const [owner, repo] = process.env.GITHUB_REPOSITORY.split('/');
 const site = `https://${owner}.github.io/${repo}/`;
 const chrome = process.env.CHROME || 'google-chrome';
-const pause = Number(process.env.PAUSE_MS ?? 60000);
+const pause = Number(process.env.PAUSE_MS ?? 120000);
 const results = new Map();            // the latest line for each link and station
 const stations = vm.runInNewContext(readFileSync('stations.js', 'utf8') + ';STATIONS');
 
@@ -40,7 +40,7 @@ async function withoutProgramme() {
   return stations.filter(s => {
     const text = shown.get(s.name) ?? 'station is not on the page';
     console.log(`programme  ${s.name}: ${text}`);
-    results.set(`${s.name}: programme`, text || 'nothing shown');
+    results.set(`${s.name}: programme`, text || (s.programme ? 'nothing shown' : 'none for this station'));
     return !shown.has(s.name) || (s.programme && !shown.get(s.name));
   });
 }
